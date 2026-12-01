@@ -1,0 +1,77 @@
+{
+  "activity" : "bike",
+  "arrows" : true,
+  "bikePrefs" : {
+    "allowInformal" : false,
+    "avoidRepeats" : true,
+    "bikeStyle" : "crossCountry",
+    "confirmedAccessOnly" : false,
+    "minDistance" : 48280.32,
+    "runStyle" : "trail",
+    "speed" : "moderate",
+    "surface" : "any",
+    "targetDistance" : 64373.76
+  },
+  "distanceMarkers" : true,
+  "gradientColors" : false,
+  "highlightClimbs" : false,
+  "routeType" : "loop",
+  "runPrefs" : {
+    "allowInformal" : false,
+    "avoidRepeats" : true,
+    "bikeStyle" : "crossCountry",
+    "confirmedAccessOnly" : false,
+    "runStyle" : "trail",
+    "speed" : "moderate",
+    "surface" : "any"
+  },
+  "showPlaces" : true,
+  "showRoute" : true,
+  "units" : "imperial",
+  "version" : 1,
+  "workout" : {
+    "blocks" : [
+      {
+        "count" : 2,
+        "distance" : 1600,
+        "kind" : "warmup",
+        "span" : 2
+      },
+      {
+        "count" : 2,
+        "distance" : 1000,
+        "kind" : "work",
+        "span" : 2
+      },
+      {
+        "count" : 2,
+        "duration" : 120,
+        "kind" : "recovery",
+        "span" : 2
+      },
+      {
+        "count" : 4,
+        "kind" : "repeatBlock",
+        "span" : 2
+      },
+      {
+        "count" : 2,
+        "distance" : 1600,
+        "kind" : "cooldown",
+        "span" : 2
+      }
+    ],
+    "cooldown" : 1609.344,
+    "gradient" : "flat",
+    "hillGrade" : 6,
+    "hillLength" : 200,
+    "hillRecovery" : "jogDown",
+    "intervalDistance" : 800,
+    "kind" : "intervals",
+    "recoveryDistance" : 400,
+    "reps" : 6,
+    "surface" : "any",
+    "venue" : "auto",
+    "warmup" : 1609.344
+  }
+}

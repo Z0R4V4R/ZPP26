@@ -484,6 +484,7 @@ final class RoutePlannerController: NSObject {
             panel.refresh()
             return
         }
+        undoStack.append(waypoints)   // generated routes replace the points; ⌘Z brings them back
         let gen = begin("Finding routes…")
         var job = self.job
         let type = routeType
@@ -531,8 +532,11 @@ final class RoutePlannerController: NSObject {
                 settings.routeType = c.routeType
             }
             status = list.count > 1 ? "\(list.count) options. Pick one below; drag its points to adjust." : ""
+            if let note = pendingNote { status = note + (status.isEmpty ? "" : " " + status) }
+            pendingNote = nil
             showCurrent()
         case .failure(let error):
+            pendingNote = nil
             showingWorkout = false
             candidates = []
             geometry = nil
@@ -747,6 +751,31 @@ final class RoutePlannerController: NSObject {
         reanalyze()
         mapView.setVisibleMapRect(boundingRect(r.route), edgePadding: NSEdgeInsets(top: 60, left: 60, bottom: 220, right: 380), animated: false)
         panel.selectTab(.plan)
+    }
+
+    /// Shown with the next generated result (why the points changed).
+    private var pendingNote: String?
+
+    /// Whether you've asked for a distance or time (so Recalculate should fit the route to it).
+    var hasDistanceTarget: Bool {
+        let p = prefs
+        return p.targetDistance != nil || p.minDistance != nil || p.maxDistance != nil || p.targetDuration != nil
+            || (routeType == .outAndBack && p.turnaroundDistance != nil)
+    }
+
+    /// The Recalculate button. With a distance or time target, the route is re-planned from the start
+    /// (and destination, point to point) to fit it; stops in between are replaced and ⌘Z brings them
+    /// back. Without a target it re-routes through the current points.
+    func recalculateToPreferences() {
+        if showingWorkout { return buildWorkout() }
+        let canFit = routeType == .pointToPoint ? waypoints.count >= 2 : !waypoints.isEmpty
+        if hasDistanceTarget && canFit {
+            let stops = waypoints.count - (routeType == .pointToPoint ? 2 : 1)
+            pendingNote = "Re-planned to fit your target" + (stops > 0 ? "; your \(stops == 1 ? "stop was" : "\(stops) stops were") replaced (⌘Z brings \(stops == 1 ? "it" : "them") back)." : ".")
+            return generate()
+        }
+        lastWasGenerated = false
+        recalculate()
     }
 
     /// Re-plans an opened saved route on today's trail data (keeps the saved copy until you save).

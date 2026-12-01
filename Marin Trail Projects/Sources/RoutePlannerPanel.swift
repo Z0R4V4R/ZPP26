@@ -401,7 +401,9 @@ final class RoutePlannerPanel: FloatingPanel {
         let gen = button(generateTitle, &h) { [weak p] in p?.generate() }
         gen.toolTip = p.routeType == .pointToPoint ? "Lengthen the route between start and destination to your target distance"
             : "Find up to three routes from the start that match your preferences"
-        v.append(hstack([gen, button("Recalculate", &h) { [weak p] in p?.recalculateOpened() },
+        let recalc = button("Recalculate", &h) { [weak p] in p?.recalculateToPreferences() }
+        recalc.toolTip = "Re-plan with your preferences. With a target distance or time, the route is re-planned from the start to fit it."
+        v.append(hstack([gen, recalc,
                          button("Zoom", &h) { [weak p] in p?.zoomToRoute() }]))
 
         v.append(dynamicBox { [weak self] in self?.resultViews() ?? [] })

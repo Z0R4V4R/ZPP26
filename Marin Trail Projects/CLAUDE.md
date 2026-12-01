@@ -9,20 +9,21 @@ All internal names were changed on 2026-12-01:
 - the Application Support fallback folder is `Marin Trail Project`
 - the window autosave name is `MarinTrailMain` (the saved frame was copied over from the old bundle id's defaults)
 
-The project folder is `~/Desktop/Marin Trail Projects`. The path has spaces, so quote it in shell commands.
+The project folder is `~/Game Projects/ZPP26/Marin Trail Projects` (moved from `~/Desktop` on 2026-12-01; any app
+built before the move still points at the old path, so rebuild). The path has spaces, so quote it in shell commands.
 A trail the user named "vertebrae" in `data/edits.json` is user data. Leave it alone.
 
 Mountain bike trail map for Marin County, CA. Native **macOS AppKit + MapKit** app (Apple Maps,
 no API key), written in Swift and built with `swiftc`. There is no Xcode project and no SwiftPM.
-`README.md` is the user-facing guide (map key, controls, editing). This file covers how the
-project works and why.
+`README.md` is the user-facing guide (map key, controls, editing, route planner). This file covers how the
+project works and why. The **Route Planner** (added 2026-12-01) has its own section below.
 
 ## Commands
 
 ```sh
 ./build.sh --run                   # build "build/Marin Trail Project.app" and open it
 ./tests/run_selftest.sh            # end-to-end self-test (opens a window ~15 s, prints PASS/FAIL)
-./tools/update_data.sh [--refresh] # rebuild Resources/trails.json (--refresh re-downloads OSM)
+./tools/update_data.sh [--refresh] # rebuild Resources/trails.json + roads.json (--refresh re-downloads OSM)
 ./tools/make_icon.sh               # regenerate Resources/AppIcon.icns from the contour image
 ```
 
@@ -53,7 +54,21 @@ Before relaunching, run `pkill -x MarinTrailProject; sleep 1`. Running `open` im
 | `Sources/Panels.swift` | Legend, info card, `EditPanel`, `VertexAnnotation` handle images, `ControlsViewController` (☰ cheat sheet; **update it when adding a control**) |
 | `tools/build_trail_data/main.swift` | OSM Overpass download, classification, grade-based difficulty → `Resources/trails.json` |
 | `tools/make_icon.swift` | Turns `Resources/icon/topo-original.png` into the blue/green contour icon |
+| `Sources/RouteModels.swift` | Planner model: activities, styles, `RoutePreferences`, access rules (`Trail.bikeAccess/footAccess`), `PlannedRoute`, `RouteAnalyzer` (stats + smoothed profile), `Fmt` units, `PlannerFiles` |
+| `Sources/RoutingGraph.swift` | `Road`, `WayInfo`, graph build (nodes, edges, edit attachment, ≤8 m links), snapping, A*, Dijkstra trees, `CostModel` |
+| `Sources/RouteGenerator.swift` | `RouteEngine` (background queue, graph lifecycle), manual routes, loops, out & back, stretch-to-target, scoring, explanations |
+| `Sources/RouteRequestParser.swift` | `RouteRequestInterpreter` protocol + local `RuleBasedInterpreter` (natural language → constraints) |
+| `Sources/WorkoutBuilder.swift` | `WorkoutPlan`/`WorkoutBlock`; intervals (lap or continuous), hill search, custom blocks |
+| `Sources/RouteStore.swift` | Saved routes, collections, `PlannerSettings`, trail-change fingerprints (`TrailRef`) |
+| `Sources/LocationStore.swift` | Saved places (`SavedLocation`, categories, symbols, colors) |
+| `Sources/RouteExporter.swift` | GPX 1.1 export |
+| `Sources/RoutePlanner.swift` | `RoutePlannerController`: planner state, map drawing (`RouteLine`, arrows renderer, markers, pins), clicks/drags/hover, search, NL, save/open |
+| `Sources/RoutePlannerPanel.swift` | Sidebar (Plan / Workout / Saved / Places tabs) and the place editor popover |
+| `Sources/ElevationProfileView.swift` | Interactive elevation profile |
 | `tests/SelfTest.swift` | Synthetic-event end-to-end tests, compiled only with `-D SELFTEST` |
+| `tests/RoutePlannerTests.swift` | Route planner tests (synthetic graph rules + real-data UI), chained after SelfTest |
+| `Resources/roads.json` | Streets for routing (from the cached town query), written by the data builder |
+| `data/routes.json`, `data/locations.json`, `data/route-preferences.json` | **The user's saved routes, places and planner settings. Never delete or overwrite.** |
 | `data/edits.json` | **The user's trail edits. Never delete or overwrite.** |
 | `data/merges.json` | Joins the data builder has made. Keep it next to edits.json; deleting it can strand edits on joined trails |
 | `data/cache/` | Cached Overpass response and elevation tiles (gitignored) |
@@ -95,6 +110,11 @@ Before relaunching, run `pkill -x MarinTrailProject; sleep 1`. Running `open` im
     builder lives at `tools/build_trail_data/main.swift`: compiling two files needs the top-level code in main.swift.
   - The builder computes on the 5-decimal rounded points, so the app gets identical numbers for unchanged shapes.
   - Reversing a line swaps up/down within ~1% (samples land at different spots from each end).
+- **Route planner fields (2026-12-01):** each trail also carries the raw OSM `bike` (bicycle=*), `foot`, `informal`,
+  `oneway`, `onewayBike` (oneway:bicycle; 0 = exempt) and `bridge` (bridge/tunnel) tags, omitted when absent.
+  Joined segments keep a one-way tag only if every piece agrees after chaining (pieces can be flipped).
+  The builder also writes `Resources/roads.json` (9,318 streets from `overpass-town.json`, private/no-access dropped).
+  Adding these changed no existing field and no id (verified by diffing the old and new trails.json).
 - **Output:** about 4,975 segments. Coordinates are flattened `[lat, lon, …]` rounded to 5 decimals.
 
 ## Why AllTrails, Trailforks, RidePal and Strava aren't used
@@ -121,6 +141,64 @@ OSM is the only source. Adding Trailforks difficulty ratings is open if the user
   compass headings as confusing, so keep it to one number.
 - **Units gotcha:** `MKMapPoint.distance(to:)` returns meters; map-point tolerances must be converted.
   Split's vertex snap had this wrong until 2026-12-01.
+
+## Route planner (2026-12-01)
+
+The user asked for a full route planner, workout builder and saved routes/places. Decisions that matter:
+
+- **Separate from editing.** `toggleRoutePlanner` turns edit mode off and vice versa. The planner only reads
+  `TrailStore`: `RouteEngine.update(trails:)` snapshots `store.trails` and rebuilds the graph on the
+  `route-planner` queue whenever `TrailStore.revision` changes (bumped in `setTrails`, not by background climbing).
+  A self-test asserts the trails are identical after all planner tests.
+- **Graph (RoutingGraph.build, ~90 ms):** 21k nodes, 26k edges. Nodes are vertices shared by ≥2 lines (key =
+  lat/lon ×1e5, same trick as the builder) plus line ends, so mid-segment junctions work and lines that merely
+  cross (bridges, tunnels) never connect. Your edited/new trails (`edited == true` or id < 0) attach where a point
+  is ≤3 m from another line (edit mode snaps by projection, which shares no vertex). Dangling trail ends ≤8 m
+  from a non-bridge line get a `connector` edge (721 in the data). Measured: 91% of trail length connects with
+  shared vertices alone, 93% with ≤8 m links; longer thresholds add little and risk false links.
+- **Elevation per edge:** ~20 m samples from the same Terrarium tiles (own `ElevationSource` on the routing queue,
+  since it isn't thread-safe). First cold run downloaded the missing street tiles (~8 s); warm it's ~0.2 s.
+  Heights are cached by edge shape so rebuilding after an edit only samples new edges.
+- **Access (RouteModels.swift):** `Trail.bikeAccess` / `footAccess` → confirmed / assumed / uncertain / prohibited /
+  closed with a reason and `byUser`. Bikes may use confirmed + assumed (= the map's solid lines; "Confirmed only"
+  drops assumed); runs use everything except prohibited/closed (informal = uncertain, opt-in). `legalSrc = "user"`
+  marks edit-panel bike access; old edits whose `legal` differs from base get it at load. `closed` is user-set.
+  Roads: confirmed unless tagged no; one-way applies to bikes only.
+- **Costs (`CostModel.make`):** per-meter multipliers by line kind and style, climb cost per meter, uphill/downhill
+  multipliers (enduro/descending), surface, difficulty (×20 over max), flow (edge "roughness" = grade change between
+  20 m steps; an estimate, labeled as such), technical (only `diffSrc == "rated"` hard — never steepness),
+  ×6 over max grade, reuse penalties. All positive; `floor` keeps the A* heuristic admissible.
+- **Generation:** loops = start → A → B → start (or start → A → start) with A/B placed on a circle sized for the
+  target in 12 directions, edges already used ×6 (avoid repeats) or ×1.5; the best 5 are re-sized twice; top 3 with
+  <70% shared edges are kept. Recalculating a generated loop reproduces it because manual loops use the same
+  sequential penalties. Out & back = best node per 30° sector at ≥85% of the turnaround, path cut at exactly the
+  turnaround. `stretch` (warm-ups, A→B to a target) = via node from two Dijkstra trees with least retracing.
+  Timings on real data: A* 2–9 ms, three loops 60–130 ms.
+- **Stats:** `RouteAnalyzer.analyze` resamples the *route geometry* every 20 m, 5-sample (100 m) moving average, then
+  the same 2 m hysteresis as trail climbing. Repeats are expanded into the track, so workouts count every rep.
+- **Workout colors** are the dataviz reference categorical hues, validated (adjacent CVD ΔE ≥ 10). Sections are
+  always labeled (contrast relief rule). Route line is magenta `#D6247A` with white casing; gradient coloring is
+  diverging blue–gray–red.
+- **Map objects:** route overlays are `RouteLine` at `.aboveLabels` (above every trail); `RouteLineRenderer` draws
+  chevrons. Waypoints/markers/pins are annotations shown by `MarkerView` (hitTest nil, like `HandleView`); all
+  clicks/drags go through the VC's two recognizers, forwarded to the planner while it's active. Drag previews
+  reuse `PreviewLineView`. Hover uses the VC's existing tracking area.
+- **Panel:** static controls are built in `reloadAll()`; lists/stats/status in `dynamicBox`es rebuilt by `refresh()`
+  so typing isn't interrupted. **Gotcha:** text fields only commit text you changed — values shown in display units
+  don't round-trip (2000 m → "1.24" mi → 1995.6 m) and a stray commit used to trigger a recalculation that
+  superseded a workout build. `buildWorkout` also sets `showingWorkout` up front for the same reason.
+- **Recalculate** (`recalculateToPreferences`) fits a target: with any distance/duration target it calls `generate()`
+  (loops/out & back from the start, A→B stretched); otherwise it re-routes through the current points. The user
+  reported Recalculate ignoring the target (it used to be manual-only). `generate()` pushes the old points on the
+  undo stack. "Recalculate on Current Data" (saved routes) stays manual: same points, today's trails.
+- **Natural language:** `RuleBasedInterpreter` (regex rules; workout numbers are removed before reading the route
+  distance). Start: named place → saved place match → trail name → `MKLocalSearch`; none → current start → Home
+  place → map center (with a note). Swap in an AI interpreter by implementing `RouteRequestInterpreter`.
+- **Files:** `PlannerFiles` = `MARINTRAIL_DATA_DIR` (self-test) → `<project>/data` → Application Support.
+  Versioned JSON, atomic writes; an unreadable file is moved aside to `*.unreadable-<date>.json` before any save.
+  Saved routes keep full geometry plus `TrailRef` fingerprints (FNV hash; Swift's `Hasher` is per-launch random)
+  of each trail's shape and access, so the library flags reshaped/removed/closed/access-changed trails.
+- **Address search / reverse geocoding** use Apple's `MKLocalSearch` / `CLGeocoder` (no key; needs network).
 
 ## Rendering
 
@@ -183,7 +261,15 @@ OSM is the only source. Adding Trailforks difficulty ratings is open if the user
 
 ## Testing notes
 
-- `tests/run_selftest.sh` builds a separate `.build/MarinTrailSelfTest.app` and runs 63 checks. All passed as of 2026-12-01. The checks cover:
+- `tests/run_selftest.sh` builds a separate `.build/MarinTrailSelfTest.app` from `Sources/*.swift tests/*.swift` and
+  runs 150 checks (63 edit-mode/climbing + 87 route planner). All passed as of 2026-12-01, twice in a row. It sets
+  `MARINTRAIL_DATA_DIR` to a temp folder so saved routes/places are never touched. The planner checks cover graph
+  rules on a synthetic network (mid-segment junctions, bridges, edit attachment, ≤8 m links, hiking-only, one-way,
+  closed), the parser, real clicks/drags (add, move, insert by dragging the line, reorder, ⌥-click delete, undo),
+  hover sync, bike vs. foot access, elevation smoothing, loops, out & back, all three workout kinds, places, saved
+  routes, GPX, change detection, revert safety and settings. `MARINTRAIL_PLANNER_SNAPSHOT=/tmp/x.png` saves a picture
+  of the planner (annotation views — waypoint badges, pins — don't show up in `cacheDisplay` snapshots).
+  The original checks cover:
   - click selection and vertex, midpoint and option-click edits
   - the map not panning during a vertex drag
   - scroll zoom
@@ -212,7 +298,10 @@ license before any public release.
 
 - **OSM gaps:** Tamarancho's "Flying Y" isn't mapped. Many trails have no name or rating.
 - **Difficulty only reflects grade,** not technical features. Trailforks ratings would improve it.
-- **No search, no trail-name labels on the map,** and no elevation profile.
+- **No trail-name labels on the map.** Trail search exists only inside the route planner's search fields.
+- **Route planner:** the cache has no `highway=service` roads (parking-lot access), so a few trailheads are only
+  reachable via ≤8 m links or not at all; a service-road query would help. Temporary closures are user-set only
+  (OSM rarely tags them). Undo history for route changes is per session.
 - **Undo history is lost on quit.** Joins and splits on the same segment can't be done in one step.
 - **The app is Marin-only** (the area and the initial region are hardcoded). Expanding means changing the
   Overpass area and the initial region in `MapViewController`.

@@ -461,6 +461,25 @@ Roughly in the order it was built:
 16. **Controls cheat sheet** (☰ button).
 17. **Internal rename** of the executable, bundle id, settings and environment variables to Marin Trail Project (2026-12-01).
 18. **Self-test suite,** grown to 56 checks.
+19. **Climbing and descent** for every trail (shared `Elevation.swift`), shown on the trail card and in edit mode.
+20. **Route Planner** (2026-12-01): a sidebar for planning mountain bike rides and runs on the real trail and street
+    network.
+    - **Route types:** point to point, loop, out & back.
+    - **Points:** map clicks, address / trail / saved place / coordinate search, dragging, inserting by dragging
+      the route line, reordering, deleting, and undo.
+    - **Generated routes:** loops and out-and-backs (up to three explained options) and A→B fitted to a target
+      distance.
+    - **Natural-language requests:** a local rule-based parser, so no AI service or account is needed.
+    - **Preferences:** mountain bike and running styles and constraints.
+    - **Access:** bike and pedestrian access rules, an access view in the legend, and a "Temporarily closed" flag
+      in edit mode.
+    - **Statistics:** live statistics and an interactive elevation profile, with hover synced to the map.
+    - **Route drawing:** casing, arrows, distance markers, gradient colors and climb highlights.
+    - **Running workout builder:** intervals, hill repeats and custom blocks.
+    - **Saved route library:** collections, search, favorites, duplicate, reverse, rename, GPX export and
+      trail-change warnings.
+    - **Saved places:** custom pins with categories, icons, colors and addresses.
+    - **Self-tests:** grown to 150 checks.
 
 ---
 
@@ -475,8 +494,10 @@ Nothing in this section is built yet.
 - **Export:** trails or your edits as GPX/GeoJSON, or back up `edits.json` from inside the app.
 
 ### Bigger features
-- **Elevation profile** for the selected trail (the elevation data is already downloaded).
-- **Route planning:** chain segments into a ride and show total distance and climbing.
+- **Elevation profile for a single trail** (routes already have one in the Route Planner).
+- **Service roads** (parking-lot access) in the routing network, via one more Overpass query.
+- **AI request interpreter:** plug a model into `RouteRequestInterpreter` for freer-form requests.
+- **Import GPX** into the route library.
 - **Better difficulty:** add technical features, not just grade. Trailforks ratings would do this, but need an approved API key.
 - **Fill OSM gaps:** for example, Tamarancho's "Flying Y" isn't mapped. Draw it with New Trail, or contribute it to OSM.
 - **Split and join on the same segment in one step.**
@@ -508,12 +529,23 @@ Nothing in this section is built yet.
 | `Sources/TrailStyle.swift` | Colors, solid vs. dotted, widths, draw order, legend layers |
 | `Sources/TrailMapView.swift` | Scroll-to-zoom around the cursor |
 | `Sources/Panels.swift` | Legend, info card, edit panel, point handles, controls cheat sheet |
-| `tools/build_trail_data.swift` | OSM download, classification, difficulty, tidy → `Resources/trails.json` |
+| `Sources/Elevation.swift` | Elevation tiles, distance and resampling (shared with the data builder) |
+| `Sources/RouteModels.swift` | Route planner model, access rules, statistics, units, planner files |
+| `Sources/RoutingGraph.swift` | Routing network, snapping, A*, costs |
+| `Sources/RouteGenerator.swift` | Background route engine: manual routes, loops, out & back, explanations |
+| `Sources/RouteRequestParser.swift` | Natural-language request parser |
+| `Sources/WorkoutBuilder.swift` | Running workouts |
+| `Sources/RouteStore.swift`, `LocationStore.swift` | Saved routes, planner settings, saved places |
+| `Sources/RouteExporter.swift` | GPX export |
+| `Sources/RoutePlanner.swift`, `RoutePlannerPanel.swift`, `ElevationProfileView.swift` | Planner controller, sidebar, elevation profile |
+| `tools/build_trail_data/main.swift` | OSM download, classification, difficulty, tidy → `Resources/trails.json` and `roads.json` |
 | `tools/update_data.sh` | Runs the data builder |
 | `tools/make_icon.swift`, `make_icon.sh` | Icon generator |
 | `tools/swiftc.sh` | Compiler wrapper that works around a Command Line Tools bug |
 | `build.sh` | Builds the app (`--run` builds and opens it) |
-| `tests/SelfTest.swift`, `run_selftest.sh` | End-to-end self-test |
+| `tests/SelfTest.swift`, `RoutePlannerTests.swift`, `run_selftest.sh` | End-to-end self-test (150 checks) |
+| `Resources/roads.json` | Streets used for routing (9,318) |
+| `data/routes.json`, `locations.json`, `route-preferences.json` | **Your saved routes, places and planner settings. Back these up.** |
 | `Resources/trails.json` | Built trail data (4,974 segments) |
 | `data/edits.json` | **Your trail edits. Back this up.** |
 | `data/merges.json` | Joins made by the data builder. Keep it with edits.json |

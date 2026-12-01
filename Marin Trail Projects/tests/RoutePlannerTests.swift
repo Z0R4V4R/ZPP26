@@ -316,6 +316,7 @@ extension SelfTest {
                 p.selectCandidate(1)
                 check(p.selected == 1 && p.waypoints == p.candidates[1].waypoints, "picking an option shows it")
             }
+            recalculateMeetsTarget {
             p.setRouteType(.outAndBack)
             p.updatePrefs { $0.turnaroundDistance = 2000 }
             p.waypointsKeepingStart()
@@ -326,6 +327,35 @@ extension SelfTest {
                 check(abs(c.stats.distance - 4000) < 50, "out & back turns around at 2 km (\(Int(c.stats.distance)) m)")
                 check(zip(coords, coords.reversed()).allSatisfy { meters($0, $1) < 1 }, "out & back returns the same way")
                 done()
+            }
+            }
+        }
+    }
+
+    /// Recalculate with a target distance re-plans the route to fit it (loop, then point to point).
+    func recalculateMeetsTarget(_ done: @escaping () -> Void) {
+        let p = vc.planner!
+        p.updatePrefs { $0.targetDistance = 6000 }
+        let before = p.current?.stats.distance ?? 0
+        p.recalculateToPreferences()
+        waitFor("loop re-planned to target", timeout: 30, { !p.isBusy }) { [self] in
+            let d = p.current?.stats.distance ?? 0
+            check(abs(d - 6000) < 1800 && abs(d - before) > 500,
+                  "Recalculate re-plans a loop to a new target distance (\(Int(before)) → \(Int(d)) m, target 6000)")
+            check(p.canUndo, "⌘Z can bring back the points from before re-planning")
+            // Point to point: a target longer than the direct route stretches it.
+            p.setRouteType(.pointToPoint)
+            waitFor("direct route", timeout: 30, { !p.isBusy }) { [self] in
+                let direct = p.current?.stats.distance ?? 0
+                p.updatePrefs { $0.targetDistance = direct * 2 }
+                p.recalculateToPreferences()
+                waitFor("stretched route", timeout: 30, { !p.isBusy }) { [self] in
+                    let d = p.current?.stats.distance ?? 0
+                    check(d >= direct * 1.6, "Recalculate lengthens a point-to-point route toward its target (\(Int(direct)) → \(Int(d)) m, target \(Int(direct * 2)))")
+                    p.updatePrefs { $0.targetDistance = nil }
+                    p.setRouteType(.loop)
+                    waitFor("loop again", timeout: 30, { !p.isBusy }, then: done)
+                }
             }
         }
     }
