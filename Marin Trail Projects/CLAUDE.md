@@ -1,0 +1,219 @@
+# Marin Trail Project — notes for the next session
+
+The app was originally called **Vertebrae**. User-visible names were changed to "Marin Trail Project" on 2026-10-12.
+All internal names were changed on 2026-12-01:
+- the executable is `MarinTrailProject`
+- the bundle id is `com.marintrailproject.mtbmap`
+- the Info.plist key is `MarinTrailProjectDir`
+- the env vars are `MARINTRAIL_*`
+- the Application Support fallback folder is `Marin Trail Project`
+- the window autosave name is `MarinTrailMain` (the saved frame was copied over from the old bundle id's defaults)
+
+The project folder is `~/Desktop/Marin Trail Projects`. The path has spaces, so quote it in shell commands.
+A trail the user named "vertebrae" in `data/edits.json` is user data. Leave it alone.
+
+Mountain bike trail map for Marin County, CA. Native **macOS AppKit + MapKit** app (Apple Maps,
+no API key), written in Swift and built with `swiftc`. There is no Xcode project and no SwiftPM.
+`README.md` is the user-facing guide (map key, controls, editing). This file covers how the
+project works and why.
+
+## Commands
+
+```sh
+./build.sh --run                   # build "build/Marin Trail Project.app" and open it
+./tests/run_selftest.sh            # end-to-end self-test (opens a window ~15 s, prints PASS/FAIL)
+./tools/update_data.sh [--refresh] # rebuild Resources/trails.json (--refresh re-downloads OSM)
+./tools/make_icon.sh               # regenerate Resources/AppIcon.icns from the contour image
+```
+
+Before relaunching, run `pkill -x MarinTrailProject; sleep 1`. Running `open` immediately after
+`pkill` fails with error -600.
+
+## Environment gotchas
+
+- **Only Command Line Tools are installed, not Xcode.** `xcodebuild` doesn't work.
+- **This CLT has a bug that breaks every `import Foundation`** (`redefinition of module 'SwiftBridging'`).
+  Always compile through `tools/swiftc.sh`, which hides the duplicate modulemap with a VFS
+  overlay. Never call `swiftc` directly, and never edit `/Library/Developer/CommandLineTools`.
+- **There's no screen-recording permission,** so `screencapture` only captures the wallpaper. To see the UI:
+  - Run the self-test with `MARINTRAIL_SNAPSHOT=/tmp/x.png ./tests/run_selftest.sh`. This renders the window, but map tiles come out blank.
+  - Or draw trails onto an `MKMapSnapshotter` image in a small throwaway tool.
+- **Python 3.9 has no PIL or numpy.** Do image and pixel work in Swift (CoreGraphics/ImageIO).
+- The user's Mac is in Dark Mode. The window is forced to `.aqua` so black (hard) trails stay readable.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `Sources/main.swift` | NSApplication setup, window, menus (File/Edit/Window), `#if SELFTEST` hook |
+| `Sources/MapViewController.swift` | Map, overlays, clicks, view-mode info card, **edit mode** (tools, vertex dragging), menu actions |
+| `Sources/TrailData.swift` | `Trail` model, `LoadedTrail` (polyline + map points), `TrailStore` (queries, edits, undo, persistence) |
+| `Sources/TrailStyle.swift` | Colors, dotted/solid, widths, draw order, legend layers |
+| `Sources/TrailMapView.swift` | `MKMapView` subclass: scroll wheel = zoom around the cursor (Google Maps style) |
+| `Sources/Panels.swift` | Legend, info card, `EditPanel`, `VertexAnnotation` handle images, `ControlsViewController` (☰ cheat sheet; **update it when adding a control**) |
+| `tools/build_trail_data/main.swift` | OSM Overpass download, classification, grade-based difficulty → `Resources/trails.json` |
+| `tools/make_icon.swift` | Turns `Resources/icon/topo-original.png` into the blue/green contour icon |
+| `tests/SelfTest.swift` | Synthetic-event end-to-end tests, compiled only with `-D SELFTEST` |
+| `data/edits.json` | **The user's trail edits. Never delete or overwrite.** |
+| `data/merges.json` | Joins the data builder has made. Keep it next to edits.json; deleting it can strand edits on joined trails |
+| `data/cache/` | Cached Overpass response and elevation tiles (gitignored) |
+
+## Data pipeline (tools/build_trail_data/main.swift)
+
+- **Source:** OSM Overpass, `highway ~ path|footway|bridleway|track|cycleway` inside the Marin County admin area.
+  - Retries across mirrors, because overpass-api.de often returns 504.
+  - The response is cached in `data/cache/overpass.json`.
+- **Classification:**
+  - `track` → fire road.
+  - Paved `cycleway`, or a paved path with `bicycle=yes|designated|permissive` → paved bike path.
+  - Other paved paths → walkway.
+  - Unpaved path/footway/bridleway → singletrack.
+  - **City trail** (teal): singletrack/walkway that is 30–600 m long, has both ends ≤20 m from a street, and either
+    is ≥50% inside `landuse=residential` or stays ≤60 m from streets with one end on a residential street (names
+    containing "Trail"/"Road" excluded from that branch). "SLP" names (Mill Valley Steps, Lanes & Paths) always count;
+    names totalling >1.5 km never do. Streets + landuse come from a second query cached in `data/cache/overpass-town.json`.
+    OSM residential landuse in Marin is patchy, hence the street-distance fallback. ~340 segments.
+  - **Bike-legal only if `bicycle` is yes/designated/permissive and the trail isn't `informal=yes`.** A missing tag counts as no bikes, the safe default in Marin.
+  - Dropped entirely: `access=private|no` (unless bike or foot is explicitly allowed), sidewalks and crossings.
+- **Tidy (after classification):** never touches ids in `data/edits.json` (read-only there).
+  1. Replays every join recorded in `data/merges.json` (merged id → OSM way ids). **Required:** otherwise
+     editing a joined trail would protect its id next build, and its old pieces would reappear under the edit.
+  2. A short (≤300 m) unnamed piece with the same named trail at both ends takes that name.
+  3. Pieces with the same name, type and bike access that meet end to end are joined (lowest id, hardest rating,
+     difficulty re-estimated from the whole line). Unnamed pieces join only at nodes where nothing else meets.
+  4. Unnamed dead-end stubs under 25 m are dropped unless the open end is within 10 m of a street (trailhead access).
+  - Result: 7,235 → ~4,975 segments. Endor went from 5 pieces to 1. Builds are stable from the second run on.
+  - Node keys pack lat/lon into an Int64. Use `UInt32(bitPattern:)` for the negative longitude, or keys collide.
+  - Don't rebuild data while the app is open with unsaved assumptions: the running app has the old ids. Quit it first.
+- **Difficulty (singletrack only):**
+  - Uses `mtb:scale:imba` or `mtb:scale` when present. Only about 70 ways have one.
+  - Otherwise it's estimated from grade using AWS Terrarium tiles at z13: the 85th-percentile grade over 60 m windows. Under 8% (with a low average) is easy, under 16% is intermediate, anything steeper is hard.
+  - `diffSrc` records the source: `rated`, `grade`, `default`, or `user`.
+- **Climbing (all trails):** `up`/`down` = meters climbed/descended in the order the points are drawn,
+  from `elevationChange` in `Sources/Elevation.swift`: 20 m samples, 2 m hysteresis against tile noise.
+  - That file (LatLon, distance, resample, `ElevationSource`) is shared by the app and the builder. That's why the
+    builder lives at `tools/build_trail_data/main.swift`: compiling two files needs the top-level code in main.swift.
+  - The builder computes on the 5-decimal rounded points, so the app gets identical numbers for unchanged shapes.
+  - Reversing a line swaps up/down within ~1% (samples land at different spots from each end).
+- **Output:** about 4,975 segments. Coordinates are flattened `[lat, lon, …]` rounded to 5 decimals.
+
+## Why AllTrails, Trailforks, RidePal and Strava aren't used
+
+The user originally asked to pull trails from all four. Here's what was explained to them:
+
+- AllTrails and Strava don't allow scraping and have no public trail API.
+- Trailforks needs an approved API key.
+- "RidePal" is unclear.
+
+OSM is the only source. Adding Trailforks difficulty ratings is open if the user gets a key.
+
+## Climbing in the app
+
+- `Trail.coordinates`' setter clears `up`/`down`. `TrailStore.fillElevation()` (after load, commit and undo) computes
+  missing ones on a background queue. Results aren't undo steps, and they're dropped if the shape changed meanwhile.
+  Edits saved before climbing existed borrow the base numbers when `pts` are unchanged.
+- Tiles come from `TrailStore.cacheURL`: the project's `data/cache` (or `MARINTRAIL_CACHE_DIR`, which the self-test
+  sets), else `~/Library/Application Support/Marin Trail Project/cache`. Missing tiles download from AWS.
+  Failures are remembered per shape, so an offline app doesn't retry after every edit.
+- `TrailStore.climb(segments)` chains a trail's segments into one direction (nearest-end walk, two passes so it
+  starts at a true end; Matt Davis has a 630 m gap at Pantoll) and returns `gain = max(up, down)`.
+  The card shows just "Elevation gain: N ft". On 2026-12-01 the user rejected a two-direction line with
+  compass headings as confusing, so keep it to one number.
+- **Units gotcha:** `MKMapPoint.distance(to:)` returns meters; map-point tolerances must be converted.
+  Split's vertex snap had this wrong until 2026-12-01.
+
+## Rendering
+
+- **Overlays are culled and incremental** (`syncOverlays` / `applyOverlays` in MapViewController). This was rewritten on 2026-12-01
+  because editing while zoomed in was laggy: every edit re-added all ~5k trails, so MapKit re-rendered every tile.
+  - Trails are grouped by (style, grid cell); a trail's cell is the one holding its bounds' center.
+    Cell size is a power-of-two fraction of the world, kept between 1× and 4× the view width.
+  - Only cells with a trail reaching within half a screen of the view are on the map (~100 trails at 1.3 km wide).
+    `mapViewDidChangeVisibleRegion` reloads once the view leaves `loadedRect` or the zoom leaves the cell range.
+  - Each group's `MKMultiPolyline` is reused while its member polylines are identical. `TrailStore.setTrails` keeps
+    the `LoadedTrail` of every unchanged trail, so unchanged groups keep their polylines.
+  - `applyOverlays` diffs the wanted list against the map and inserts at draw-order indices. It never removes everything.
+  - In edit mode the selected segments are "pinned": overlays of their own, drawn on top. An added point replaces
+    3 overlays (line, casing, highlight). The self-test checks this.
+  - Solid styles get a white casing overlay underneath. Dotted lines use `lineDashPattern = [0.1, width*1.9]` with round caps.
+- **Previews aren't overlays:** the Extend/New Trail dashed line and the vertex-drag line are drawn by `PreviewLineView`,
+  a screen-space view over the map. Adding or removing an overlay per mouse move re-renders tiles.
+- **Vertex handles** are culled to half a screen around the view and reused by (kind, coordinate) in `updateHandles`.
+- Measured on 2026-12-01: an Extend click takes ~3.5 ms on the main thread, and a store edit with save ~2 ms, so saving isn't debounced.
+- **Highlights:** view mode highlights all same-named segments within 4 km in yellow. Edit mode highlights the single selected segment in orange.
+- **Base map:** `MKStandardMapConfiguration(emphasisStyle: .muted)`. Satellite and Hybrid are available from the segmented control.
+
+## Edit mode (decisions that matter)
+
+- **Selection is per segment** (an OSM way, or a piece you created). `selectedIDs` holds the selection;
+  ⇧-click toggles segments in it. `selectedID` is non-nil only for a single selection, and only then are
+  handles, Split and Join available. Panel changes and Delete apply to every selected segment (one undo step).
+  The Delete key is caught by a local `keyDown` monitor, skipped while a text field is being edited.
+- **Click target:** `hitTolerance` is 14 px in edit mode, 8 px in view mode.
+- **Rename:** the "Rename all N connected segments" checkbox defaults to on.
+- **Vertex handles** are `VertexAnnotation`s shown by `HandleView`, which overrides `hitTest` to return nil.
+  - **Required:** without this, MapKit's annotation views swallow the drag events.
+  - All mouse input goes through two recognizers on the map view:
+    - `NSClickGestureRecognizer`: select, split or join clicks, option-click to delete a vertex.
+    - `NSPanGestureRecognizer` (`dragRecognizer`): `gestureRecognizerShouldBegin` returns true only when the drag starts on a handle, and `shouldBeRequiredToFailBy` makes MapKit's own pan wait for it. Drags anywhere else pan the map as normal.
+- **Midpoint handles:** dragging one inserts a new point.
+- **Split:** snaps to an existing point when the click is right on one; otherwise it inserts the cut point. The second half gets a new negative id.
+- **Extend / New Trail** (`Tool.extend`, `Tool.draw`): each click is one commit, so ⌘Z removes one point.
+  - Extend locks onto the end nearest the first click (`extendAtStart`).
+  - New Trail keeps the first click in `pendingStart` (an annotation only), creates the trail on the second
+    click (`TrailStore.create`: negative id, bike-legal intermediate singletrack), then switches to `.extend`.
+    `drawingID` marks it, so finishing focuses the name field.
+  - Clicks within `hitTolerance` of another trail snap onto it by projection, so new trails connect.
+  - `didEdit(keepTool: true)` keeps the tool across commits; a plain `didEdit()` ends it.
+  - The rubber band is driven by an `NSTrackingArea` (owner: the view controller). Return goes through the keyDown monitor.
+- **Join:** connects at the closest pair of ends and keeps the first segment's attributes. Gaps under 500 m are bridged with a straight line.
+- **Undo:** `TrailStore.undoStack`, up to 100 snapshots, in memory only. It's lost on quit.
+
+## Persistence: edits are permanent (user explicitly asked for this)
+
+- **`data/edits.json` is an overlay, not a full copy:**
+  - `{version, updated, changed: [Trail], deleted: [Int]}`.
+  - `save()` writes the diff of the current trails against the bundled base data after every edit.
+- **On launch:** start from the base data, drop `deleted`, replace or append `changed`. Edits therefore survive rebuilds and `--refresh`, and the user's version wins over upstream changes.
+- **Locating the file:** `build.sh` writes the project path into Info.plist as `MarinTrailProjectDir`, and the app saves to `<project>/data/edits.json`.
+  - If the project folder is moved, the app falls back to `~/Library/Application Support/Marin Trail Project/edits.json`. Rebuild after moving it.
+  - The env var `MARINTRAIL_EDITS_PATH` overrides the location. The self-test uses it so it never touches the real file.
+- **Revert All:** moves the file to `data/edits-backup-<timestamp>.json`. It never deletes.
+- **Status on 2026-10-12:** the user has real edits saved (15 deleted segments).
+
+## Testing notes
+
+- `tests/run_selftest.sh` builds a separate `.build/MarinTrailSelfTest.app` and runs 63 checks. All passed as of 2026-12-01. The checks cover:
+  - click selection and vertex, midpoint and option-click edits
+  - the map not panning during a vertex drag
+  - scroll zoom
+  - split, join and undo
+  - saving, relaunch persistence and the revert backup
+  - city trail styling, shift-click multi-select, Delete key and one-step undo
+  - Extend and New Trail by real clicks: snapping, Return to finish, name focus, per-point undo, persistence
+- **Synthetic drags:** build them with `NSEvent.mouseEvent(... windowNumber:)`, then set delta fields through `.cgEvent`. Events built directly from `CGEvent` get windowNumber 0 and land at the wrong spot.
+- **Ordinary map panning can't be tested synthetically,** because MapKit reads the real mouse. It was confirmed once by a real trackpad drag during a test run. Ask the user to sanity-check panning after any gesture changes.
+- The self-test window appears on the user's screen, and the user may be using the machine at the time. Their real input can leak into a run.
+
+## App icon
+
+Since 2026-10-12 the icon comes from the user's topographic-contour image, `Resources/icon/topo-original.png`
+(white lines on black inside a black frame). `make_icon.swift`:
+- crops to the square spanned by the lines
+- uses the line brightness as a mask for a sky-blue → seafoam → mint gradient
+- draws it over an ocean-blue → teal → forest-green background with a soft top-left glow
+- puts everything on a 824 px rounded square (radius 185) with a drop shadow, on the 1024 macOS grid
+
+Both palettes are at the top of the file. The old floral "V" emblem (`logo-original.png`) is still in
+`Resources/icon` but unused. Both source images may be stock images found on the web, so check the
+license before any public release.
+
+## Known limitations / ideas for next steps
+
+- **OSM gaps:** Tamarancho's "Flying Y" isn't mapped. Many trails have no name or rating.
+- **Difficulty only reflects grade,** not technical features. Trailforks ratings would improve it.
+- **No search, no trail-name labels on the map,** and no elevation profile.
+- **Undo history is lost on quit.** Joins and splits on the same segment can't be done in one step.
+- **The app is Marin-only** (the area and the initial region are hardcoded). Expanding means changing the
+  Overpass area and the initial region in `MapViewController`.
+- **Possible future platforms:** an iPhone version (MapKit code would mostly carry over), or GPS/location.
