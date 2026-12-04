@@ -13,6 +13,37 @@ The project folder is `~/Game Projects/ZPP26/Marin Trail Projects` (moved from `
 built before the move still points at the old path, so rebuild). The path has spaces, so quote it in shell commands.
 A trail the user named "vertebrae" in `data/edits.json` is user data. Leave it alone.
 
+## Where we left off (2026-12-01) — read this first
+
+- **Just built:** the Route Planner (see its section below). 150/150 self-test checks pass. The user has tried it
+  and reported one bug, now fixed: **Recalculate** ignored the target distance (see the Recalculate bullet below).
+- **The running app may be stale.** The `build/` app was built at 12:03, *before* the Recalculate fix. Ask the user
+  to save any open route and quit, then `./build.sh --run`. Don't `pkill` it yourself: unsaved planner state
+  (waypoints, unsaved routes) would be lost.
+- **Not verified by eye yet. Ask the user, or check in a real window:**
+  - Waypoint badges (S / 1 / F), mile markers, the "×6" repeat label and saved-place pins on the map. Annotation
+    views don't show up in `cacheDisplay` snapshots, so these have never been seen, only tested by hit position.
+  - Ordinary map panning while the planner is open: `gestureRecognizerShouldBegin` now defers to
+    `planner.canBeginDrag`. Synthetic events can't test real panning.
+  - Address search (`MKLocalSearch`) and reverse geocoding for pins (`CLGeocoder`). They need the network and
+    aren't in the self-test.
+  - The place editor popover, Save dialog and library ⋯ menus. They're built but never clicked through.
+- **Open ideas, nothing promised:**
+  - Service roads (parking-lot access) for trailheads.
+  - Should editing a target distance in Preferences re-plan right away? Today it only happens on Recalculate or
+    Generate.
+  - GPX import.
+  - An AI `RouteRequestInterpreter`.
+- **Working with this user:**
+  - They sometimes run a second Claude session on this project at the same time. On 2026-12-01 one was adding
+    trail climbing while this one started. Before editing, check `ListAgents` and file mtimes. If another session
+    is busy on the same files, stop and ask; there's no git to merge with.
+  - They moved the project folder mid-session, and the working directory changed under us. If paths break,
+    re-check where the project is.
+  - The user's spec said "56 existing self-tests". The real count was 63 by then. Report real numbers.
+- **Backup** of the sources from before the planner: `.build/backup-before-route-planner-20261201-105831/`
+  (gitignored). There's no git repo, so make a backup like it before big changes.
+
 Mountain bike trail map for Marin County, CA. Native **macOS AppKit + MapKit** app (Apple Maps,
 no API key), written in Swift and built with `swiftc`. There is no Xcode project and no SwiftPM.
 `README.md` is the user-facing guide (map key, controls, editing, route planner). This file covers how the
@@ -38,7 +69,12 @@ Before relaunching, run `pkill -x MarinTrailProject; sleep 1`. Running `open` im
   overlay. Never call `swiftc` directly, and never edit `/Library/Developer/CommandLineTools`.
 - **There's no screen-recording permission,** so `screencapture` only captures the wallpaper. To see the UI:
   - Run the self-test with `MARINTRAIL_SNAPSHOT=/tmp/x.png ./tests/run_selftest.sh`. This renders the window, but map tiles come out blank.
+  - `MARINTRAIL_PLANNER_SNAPSHOT=/tmp/x.png ./tests/run_selftest.sh` generates a ride with the planner open, waits
+    4 s, then snapshots. Map tiles, trail overlays and the route line *do* render that way, but annotation views
+    (badges, pins) don't. Read the PNG with the Read tool to look at it.
   - Or draw trails onto an `MKMapSnapshotter` image in a small throwaway tool.
+  - For headless engine checks (timings, routes, parser), compile `Sources/*.swift` minus `main.swift` with a scratch
+    `main.swift` in `.build/scratch/`. It loads trails.json/roads.json itself, since `Bundle.main` has no resources there.
 - **Python 3.9 has no PIL or numpy.** Do image and pixel work in Swift (CoreGraphics/ImageIO).
 - The user's Mac is in Dark Mode. The window is forced to `.aqua` so black (hard) trails stay readable.
 
